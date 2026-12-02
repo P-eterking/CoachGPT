@@ -230,6 +230,32 @@ class ResearchHandlerTests(IsolatedAsyncioTestCase):
                 self.assertIsNone(user.sel_menu_sessions["clicked-q1"].followup_question)
                 self.assertEqual(user.sel_menu_sessions["clicked-q5"].result.score, 7)
 
+                q2_click = SimpleNamespace(
+                    source=source, webhook_event_id="clicked-q2-en",
+                    postback=SimpleNamespace(data="action=record&sub=1"),
+                )
+                q2_answer = "When we picked emotion cards, I noticed I felt nervous until my teammate explained why."
+                parse.side_effect = [
+                    SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                        parsed=MenuFollowupDecision(action="complete", question=None)
+                    ))]),
+                    SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                        parsed=ResearchRating(
+                            score=9,
+                            evidence=["I noticed I felt nervous"],
+                            suggestion="Keep sharing how you feel.",
+                        )
+                    ))]),
+                ]
+                await handlers.handle_postback(q2_click)
+                await handlers.handle_text_message(SimpleNamespace(
+                    source=source, message=SimpleNamespace(id="q2-en-answer", text=q2_answer),
+                ))
+                self.assertIn("9/10", reply.await_args.args[1])
+                self.assertEqual(user.sel_menu_sessions["clicked-q2-en"].rubric_language, "en")
+                self.assertEqual(user.history["sel4-1"][0].eng_suggestion, "Keep sharing how you feel.")
+                self.assertEqual(user.history["sel4-1"][0].chi_suggestion, "")
+
     async def test_audio_cannot_score_a_newer_question_or_an_exited_question(self):
         with patch.dict(os.environ, {
             "OPENAI_API_KEY": "test-key",

@@ -10,7 +10,7 @@ from config import client
 from utils.file_utils import get_user_state, getUser, save_user_data, should_show_feedback
 from utils.message_utils import send_message, send_text_message, text_message
 from utils.models import SpeechAssessment
-from utils.sel_research import MenuSELSession, ResearchSession, load_bank, next_research_step
+from utils.sel_research import MenuSELSession, ResearchSession, detect_rubric_language, load_bank, next_research_step
 
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _logger = logging.getLogger(__name__)
@@ -34,12 +34,19 @@ def _session_message(session: ResearchSession | MenuSELSession) -> str:
     menu = isinstance(session, MenuSELSession)
     label = f"Q{session.sub + 1}" if menu else f"第 {session.week} 週《{session.game}》"
     heading = label if menu else f"{label}｜{session.dimension}"
+    is_english = (
+        session.rubric_language == "en"
+        if session.rubric_language is not None
+        else (session.primary is not None and detect_rubric_language(session.primary, session.followup) == "en")
+    )
     if session.status == "insufficient":
-        return f"{label} 已記為資料不足。"
+        return f"{label} recorded as insufficient data." if is_english else f"{label} 已記為資料不足。"
     if session.result is not None:
-        score = f"{heading}\n{session.result.score}／10 分"
+        score = f"{heading}\n{session.result.score}/10" if is_english else f"{heading}\n{session.result.score}／10 分"
         return f"{score}\n{session.result.suggestion}" if not menu or should_show_feedback(session.category) else score
     if session.followup_question:
+        if is_english:
+            return f"Follow-up | {session.followup_question}\nYou can reply by text or voice."
         return f"補問｜{session.followup_question}\n可直接打字或錄音補充。"
     return (
         f"{heading}\n"
@@ -66,11 +73,12 @@ async def _save_session(user, records, key, session) -> None:
     if isinstance(session, MenuSELSession) and session.result is not None and (previous is None or previous.result is None):
         history_key = f"{session.category}-{session.sub}"
         previous_history = user.history.get(history_key)
+        is_english = session.rubric_language == "en"
         summary = SpeechAssessment(
             score=session.result.score,
             transcript="\n".join(part for part in (session.primary, session.followup) if part),
-            chi_suggestion=session.result.suggestion,
-            eng_suggestion="",
+            chi_suggestion="" if is_english else session.result.suggestion,
+            eng_suggestion=session.result.suggestion if is_english else "",
             timestamp=time.time(),
         )
         user.history[history_key] = [*(previous_history or []), summary]
@@ -244,7 +252,11 @@ async def handle_research_input(event, user_id: str, read_answer) -> bool:
             return menu
 
         try:
-            answer = (await read_answer(session.language if menu else "zh")).strip()
+            if menu:
+                audio_language = "en" if session.primary and detect_rubric_language(session.primary) == "en" else session.language
+            else:
+                audio_language = None
+            answer = (await read_answer(audio_language)).strip()
             updated = await next_research_step(client, _bank(), session, answer, message_id)
             updated.pending_reply_id = message_id
             await _save_session(user, records, key, updated)
