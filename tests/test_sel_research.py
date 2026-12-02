@@ -9,8 +9,11 @@ from pydantic import ValidationError
 from utils.models import QuestionCategory, User
 from utils.sel_research import (
     FollowupDecision,
+    MenuFollowupDecision,
+    MenuSELSession,
     ResearchRating,
     ResearchSession,
+    detect_rubric_language,
     load_bank,
     next_research_step,
 )
@@ -24,6 +27,11 @@ class ResearchBankTests(TestCase):
         self.assertEqual(
             set(bank.rubric[0].model_dump(by_alias=True)),
             {"score", "社會情緒覺察", "反思與推理", "人際回應與策略", "表達與組織"},
+        )
+        self.assertEqual([level.score for level in bank.english_rubric], list(range(1, 11)))
+        self.assertEqual(
+            set(bank.english_rubric[0].model_dump(by_alias=True)),
+            {"score", "情緒／觀點／問題覺察", "反思與推理", "人際回應與策略", "英語表達", "整體表現描述"},
         )
         for first, second in ((5, 15), (8, 10)):
             self.assertEqual(bank.weeks[first], bank.weeks[second])
@@ -137,3 +145,62 @@ class ResearchInterviewTests(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "證據必須取自"):
             await next_research_step(self.client, self.bank, self.session, "我先停一下再開口。", "61")
         self.assertIsNone(self.session.result)
+
+    def test_detect_rubric_language_uses_chinese_if_cjk_else_english(self):
+        self.assertEqual(detect_rubric_language("我先停一下再開口。"), "zh")
+        self.assertEqual(detect_rubric_language("After playing Feelinks 2.0, 我覺得很緊張。"), "zh")
+        self.assertEqual(detect_rubric_language("I felt nervous, so I paused and listened."), "en")
+        self.assertEqual(detect_rubric_language("I paused.", "It helped me calm down."), "en")
+
+    async def test_english_input_uses_english_rubric_and_reply_language(self):
+        menu_session = MenuSELSession(
+            category="sel4",
+            sub=0,
+            question="After playing Feelinks 2.0, what did you discover about your own feelings?",
+            language="zh",
+        )
+        self.replies(
+            MenuFollowupDecision(action="ask", question="What made you feel that way?"),
+            ResearchRating(
+                score=8,
+                evidence=["I noticed I got anxious", "listening to my teammate helped"],
+                suggestion="Try asking teammates how they feel before deciding.",
+            ),
+        )
+        pending = await next_research_step(
+            self.client, self.bank, menu_session, "I noticed I got anxious during the round.", "71"
+        )
+        followup_payload = json.loads(self.parse.call_args.kwargs["messages"][1]["content"])
+        self.assertEqual(followup_payload["reply_language"], "en")
+        self.assertEqual(pending.followup_question, "What made you feel that way?")
+
+        complete = await next_research_step(
+            self.client, self.bank, pending, "Actually, listening to my teammate helped me calm down.", "72"
+        )
+        self.assertEqual(complete.status, "scored")
+        self.assertEqual(complete.rubric_language, "en")
+        self.assertEqual(complete.result.score, 8)
+        request = self.parse.call_args.kwargs
+        self.assertIn("英文版規準", request["messages"][0]["content"])
+        payload = json.loads(request["messages"][1]["content"])
+        self.assertEqual(payload["rubric_language"], "en")
+        self.assertEqual([level["score"] for level in payload["rubric"]], list(range(1, 11)))
+        self.assertIn("英語表達", payload["rubric"][0])
+        self.assertIn("整體表現描述", payload["rubric"][0])
+
+    async def test_chinese_input_uses_chinese_rubric(self):
+        self.replies(
+            FollowupDecision(action="complete"),
+            ResearchRating(score=7, evidence=["我發現自己有點緊張"], suggestion="下次可以先深呼吸。"),
+        )
+        complete = await next_research_step(
+            self.client, self.bank, self.session, "玩 Feelinks 時，我發現自己有點緊張。", "81"
+        )
+        self.assertEqual(complete.status, "scored")
+        self.assertEqual(complete.rubric_language, "zh")
+        request = self.parse.call_args.kwargs
+        self.assertIn("中文版規準", request["messages"][0]["content"])
+        payload = json.loads(request["messages"][1]["content"])
+        self.assertEqual(payload["rubric_language"], "zh")
+        self.assertIn("表達與組織", payload["rubric"][0])
+        self.assertNotIn("英語表達", payload["rubric"][0])

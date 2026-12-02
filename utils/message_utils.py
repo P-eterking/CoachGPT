@@ -1666,8 +1666,8 @@ async def result_message(assessment: SpeechAssessment, category: str, sub: int,
     bubbles.append(score_bubble)
     
     if display_feedback:
-        # English feedback
-        if assessment.eng_suggestion and not _chi_only:
+        # English feedback (also show when only English suggestion exists, e.g. English SEL answer in chi menu mode)
+        if assessment.eng_suggestion and (not _chi_only or not assessment.chi_suggestion):
             eng_bubble = FlexBubble(
                 size='mega',
                 body=FlexBox(
