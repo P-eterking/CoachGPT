@@ -963,7 +963,8 @@ async def progress_message(user_id):
 
 
 async def question_message(user_id, category, sub, show_feedback: bool = True,
-                           sel_language: str = None, *, research_followup: bool = False):
+                           sel_language: str = None, *, research_followup: bool = False,
+                           allow_text_input: bool = False):
     question = question_manager.get_question(category, sub)
     history = getHistory(user_id, f'{category}-{sub}')
 
@@ -1060,6 +1061,11 @@ async def question_message(user_id, category, sub, show_feedback: bool = True,
         _instruction_text = "請用中文打字或錄音回答這一題。如果需要補充細節，CoachGPT 會再問你一次。"
     elif research_followup:
         _instruction_text = "Type or record your answer. CoachGPT may ask one follow-up before giving feedback."
+    elif allow_text_input:
+        _instruction_text = (
+            '請直接打字，或點擊鍵盤旁的麥克風符號錄音作答（中文、英文或中英混用皆可）。\n'
+            'To answer, please type a message or tap the microphone icon to send a voice message (Chinese, English, or mixed).'
+        )
     elif _chi_mode:
         _instruction_text = (
             '試著用中文回答以下問題！\n'
@@ -4241,7 +4247,7 @@ async def posttest_progress_message(user_id: str) -> FlexMessage:
         user_id,
         section_label='Post-test 2',
         section_label_chi='後測2',
-        category='posttest',
+        category='posttest-sel',
         total_q=POSTTEST2_TOTAL,
     )
 

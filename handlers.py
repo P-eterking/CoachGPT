@@ -336,6 +336,9 @@ async def handle_text_message(event):
     if await handle_research_input(event, user_id, read_answer):
         return
 
+    if await handle_sel_test_text_input(event, user_id, message):
+        return
+
     if is_fallback_guide_enabled() and hasData(user_id):
         # Service4/5：對任意非指令文字訊息啟用引導型客服機器人回應。
         await show_loading(user_id, secs=15)
@@ -909,100 +912,166 @@ async def handle_audio_message(event):
             await send_text_message(event, "無法獲取音訊內容，請稍後再試。\nUnable to get audio content, please try again later.")
             print('No text found in audio')
             return
-        
-        # SEL（'sel' 或多單元 'sel1'..'sel6'）改用以 SEL 五大核心能力為主軸的評分提示詞，
-        # 並依作答語言（中 / 英）選擇對應版本；其餘練習維持原本的 SYSTEM_INSTRUCTION。
-        if _neutral_sel_test:
-            _system_prompt_for_audio = build_sel_test_language_neutral_instruction()
-        elif _is_sel:
-            _system_prompt_for_audio = build_sel_system_instruction(_sel_language)
-        else:
-            _system_prompt_for_audio = SYSTEM_INSTRUCTION
 
-        if _neutral_sel_test:
-            standard_section = f"<standard>\n{question.assessment_standard or ''}\n</standard>"
-        elif _is_sel and _sel_language == 'chi' and not use_chinese_sel_question_rubric(category):
-            standard_section = ""
-        else:
-            standard_section = build_standard_section_for_audio(
-                question.assessment_standard, is_sel=_is_sel
-            )
-
-        # SEL：帶入該生「同一題」先前每一次的作答紀錄，讓 AI 將歷次回答視為同一段
-        # 持續完善的答案來合併評分，避免引導後的片段式補充因脫離題目脈絡而被低估，
-        # 使最終分數能忠實反映學生對該題的實際表達內容。
-        # 此處在 updateHistory 之前讀取，因此只包含本次之前的歷史，不含當前作答。
-        previous_attempts_section = ""
-        if _is_sel:
-            _prev = getHistory(user_id, f'{category}-{sub}') or []
-            _prev_lines = [
-                f"  Attempt {i + 1}: {a.transcript}"
-                for i, a in enumerate(_prev)
-                if getattr(a, 'transcript', '')
-            ]
-            if _prev_lines:
-                previous_attempts_section = (
-                    "<previousAttempts>\n" + "\n".join(_prev_lines) + "\n</previousAttempts>"
-                )
-
-        completion = await client.beta.chat.completions.parse(
-            model="gpt-4o",
-            response_format=SpeechAssessment,
-            max_completion_tokens=2048,
-            temperature=0 if _neutral_sel_test else 1,
-            messages=[
-                {
-                    "role": "system",
-                    "content": _system_prompt_for_audio,
-                },
-                {
-                    "role": "user",
-                    "content": f"<question>{question.text}</question>" \
-                               f"{standard_section}" \
-                               f"{previous_attempts_section}" \
-                               f"<userAnswer>{text}</userAnswer>" \
-                               f"{f'<maxScore>{question.max_score}</maxScore>' if question.max_score else ''}",
-                }
-            ],
+        await _score_and_reply_question_answer(
+            event,
+            user_id,
+            user_state,
+            category,
+            sub,
+            text,
+            message_content=message_content,
         )
-        
-        assessment = completion.choices[0].message.parsed
-        assessment.transcript = text
-        assessment.timestamp = time.time()
-
-        if _neutral_sel_test:
-            assessment.better_ans = ""
-
-        # SEL 一律不提供「建議回答」(better_ans)，避免框架住學生回應；
-        # 中文作答模式同時清空英文回饋，確保只給中文回饋。
-        if _is_sel:
-            assessment.better_ans = ""
-            if _sel_language == 'chi':
-                assessment.eng_suggestion = ""
-
-        # ===== 語音表達評估 (僅 service6) =====
-        _pron_result_ex = None
-        if is_pronunciation_assessment_enabled():
-            _pron_result_ex = await assess_pronunciation(
-                message_content, text, question_text=question.text
-            )
-        
-        history_key = f'{category}-{sub}'
-        updateHistory(user_id, history_key, assessment)
-        
-        if should_show_feedback(category):
-            await send_message(event, await result_message(assessment, category, sub, show_feedback=True, sel_language=_sel_language, pronunciation_data=_pron_result_ex))
-        else:
-            await send_message(event, await result_message(assessment, category, sub, show_feedback=False, sel_language=_sel_language, pronunciation_data=_pron_result_ex))
-        
-        # Save user data
-        await save_user_data()
 
     except Exception as e:
         print(f"Audio Message Error: {e}")
         import traceback
         traceback.print_exc()
         await send_text_message(event, "系統發生錯誤，請聯絡管理員。\nSystem error.")
+
+
+async def _score_and_reply_question_answer(
+    event,
+    user_id: str,
+    user_state,
+    category: str,
+    sub: int,
+    text: str,
+    *,
+    message_content: bytes | None = None,
+) -> None:
+    """評分單題作答（語音轉錄或文字輸入共用）並儲存歷史與回傳結果卡片。"""
+    question = question_manager.get_question(category, sub)
+    _is_sel = _is_sel_category(category)
+    _neutral_sel_test = is_sel_test_language_neutral_scoring_enabled(category)
+    _sel_language = (getattr(user_state, 'sel_language', None) or 'chi') if _is_sel else None
+
+    # SEL（'sel' 或多單元 'sel1'..'sel6'）改用以 SEL 五大核心能力為主軸的評分提示詞，
+    # 並依作答語言（中 / 英）選擇對應版本；其餘練習維持原本的 SYSTEM_INSTRUCTION。
+    if _neutral_sel_test:
+        _system_prompt = build_sel_test_language_neutral_instruction()
+    elif _is_sel:
+        _system_prompt = build_sel_system_instruction(_sel_language)
+    else:
+        _system_prompt = SYSTEM_INSTRUCTION
+
+    if _neutral_sel_test:
+        standard_section = f"<standard>\n{question.assessment_standard or ''}\n</standard>"
+    elif _is_sel and _sel_language == 'chi' and not use_chinese_sel_question_rubric(category):
+        standard_section = ""
+    else:
+        standard_section = build_standard_section_for_audio(
+            question.assessment_standard, is_sel=_is_sel
+        )
+
+    # SEL：帶入該生「同一題」先前每一次的作答紀錄，讓 AI 將歷次回答視為同一段
+    # 持續完善的答案來合併評分，避免引導後的片段式補充因脫離題目脈絡而被低估，
+    # 使最終分數能忠實反映學生對該題的實際表達內容。
+    # 此處在 updateHistory 之前讀取，因此只包含本次之前的歷史，不含當前作答。
+    previous_attempts_section = ""
+    if _is_sel:
+        _prev = getHistory(user_id, f'{category}-{sub}') or []
+        _prev_lines = [
+            f"  Attempt {i + 1}: {a.transcript}"
+            for i, a in enumerate(_prev)
+            if getattr(a, 'transcript', '')
+        ]
+        if _prev_lines:
+            previous_attempts_section = (
+                "<previousAttempts>\n" + "\n".join(_prev_lines) + "\n</previousAttempts>"
+            )
+
+    completion = await client.beta.chat.completions.parse(
+        model="gpt-4o",
+        response_format=SpeechAssessment,
+        max_completion_tokens=2048,
+        temperature=0 if _neutral_sel_test else 1,
+        messages=[
+            {
+                "role": "system",
+                "content": _system_prompt,
+            },
+            {
+                "role": "user",
+                "content": f"<question>{question.text}</question>"
+                           f"{standard_section}"
+                           f"{previous_attempts_section}"
+                           f"<userAnswer>{text}</userAnswer>"
+                           f"{f'<maxScore>{question.max_score}</maxScore>' if question.max_score else ''}",
+            }
+        ],
+    )
+
+    assessment = completion.choices[0].message.parsed
+    assessment.transcript = text
+    assessment.timestamp = time.time()
+
+    if _neutral_sel_test:
+        assessment.better_ans = ""
+
+    # SEL 一律不提供「建議回答」(better_ans)，避免框架住學生回應；
+    # 中文作答模式同時清空英文回饋，確保只給中文回饋。
+    if _is_sel:
+        assessment.better_ans = ""
+        if _sel_language == 'chi':
+            assessment.eng_suggestion = ""
+
+    # ===== 語音表達評估 (僅 service6 且具原始音訊時執行) =====
+    _pron_result_ex = None
+    if message_content is not None and is_pronunciation_assessment_enabled():
+        _pron_result_ex = await assess_pronunciation(
+            message_content, text, question_text=question.text
+        )
+
+    history_key = f'{category}-{sub}'
+    updateHistory(user_id, history_key, assessment)
+
+    if should_show_feedback(category):
+        await send_message(event, await result_message(assessment, category, sub, show_feedback=True, sel_language=_sel_language, pronunciation_data=_pron_result_ex))
+    else:
+        await send_message(event, await result_message(assessment, category, sub, show_feedback=False, sel_language=_sel_language, pronunciation_data=_pron_result_ex))
+
+    # Save user data
+    await save_user_data()
+
+
+async def handle_sel_test_text_input(event, user_id: str, message: str) -> bool:
+    """處理 service4/5 的 SEL 前後測（pretest-sel / posttest-sel）文字作答。"""
+    user_state = get_user_state(user_id)
+    if not user_state:
+        return False
+
+    category = user_state.category
+    if not is_sel_test_text_input_enabled(category) or not question_manager.has_question(category):
+        return False
+
+    enabled_category = get_enabled_category_for_alias(category)
+    if not isEnabled(enabled_category) and not isAdmin(user_id):
+        await send_text_message(event, "該區塊功能尚未開放。\nThis feature has not been unlocked yet.")
+        return True
+
+    sub = user_state.sub
+    all_questions = question_manager.get_all_questions(category)
+    if sub is None or sub < 0 or sub >= len(all_questions):
+        await send_text_message(
+            event,
+            "請先點選下方選單的題目（Q1–Q5）再作答。\n"
+            "Please select a question (Q1–Q5) from the menu first.",
+        )
+        return True
+
+    if not message:
+        return True
+
+    await show_loading(user_id, secs=30)
+    try:
+        await _score_and_reply_question_answer(event, user_id, user_state, category, sub, message)
+    except Exception as e:
+        print(f"SEL Test Text Answer Error: {e}")
+        import traceback
+        traceback.print_exc()
+        await send_text_message(event, "系統發生錯誤，請聯絡管理員。\nSystem error.")
+    return True
 
 async def handle_game_mode(event, user_id, user_state):
     """Handle old rag_test mode (backward compatibility)"""
@@ -1827,6 +1896,7 @@ async def handle_postback(event):
         card = await question_message(
             user_id, user_state.category, sub, show_feedback=should_show_feedback(user_state.category),
             sel_language=_record_sel_lang, research_followup=menu_followup,
+            allow_text_input=is_sel_test_text_input_enabled(user_state.category),
         )
         if menu_followup:
             question = question_manager.get_question(user_state.category, sub)
@@ -1914,6 +1984,8 @@ async def handle_postback(event):
         user_state.category = _MENU_CATEGORY_MAP.get(raw_cat, raw_cat)
         # Reset NPC chat state on menu switch
         user_state.in_npc_chat = False
+        if user_state.category in ('pretest-sel', 'posttest-sel'):
+            user_state.sub = -1
         
         rich_menu_id = get_rich_menu_id(alias)
         if rich_menu_id:

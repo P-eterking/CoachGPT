@@ -582,6 +582,14 @@ def is_sel_test_language_neutral_scoring_enabled(category: str) -> bool:
     )
 
 
+def is_sel_test_text_input_enabled(category: str) -> bool:
+    """允許 service4/5 的 SEL 前後測（pretest-sel / posttest-sel）以文字或語音作答。"""
+    return (
+        category in ('pretest-sel', 'posttest-sel')
+        and config.get('service_number') in (4, 5)
+    )
+
+
 def is_standard_newlines_fix_enabled() -> bool:
     """是否啟用 assessment_standard 換行符保留修正 (修正 chr(10) bug)。"""
     return config.get('fix_standard_newlines', True)
