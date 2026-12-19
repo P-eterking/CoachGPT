@@ -1036,13 +1036,16 @@ async def _score_and_reply_question_answer(
 
 
 async def handle_sel_test_text_input(event, user_id: str, message: str) -> bool:
-    """處理 service4/5 的 SEL 前後測（pretest-sel / posttest-sel）文字作答。"""
+    """處理 service4/5 的 SEL 前後測與非追問模式 SEL 單元文字作答。"""
     user_state = get_user_state(user_id)
     if not user_state:
         return False
 
     category = user_state.category
-    if not is_sel_test_text_input_enabled(category) or not question_manager.has_question(category):
+    if (
+        not (is_sel_test_text_input_enabled(category) or is_sel_unit_text_input_enabled(category))
+        or not question_manager.has_question(category)
+    ):
         return False
 
     enabled_category = get_enabled_category_for_alias(category)
@@ -1055,8 +1058,8 @@ async def handle_sel_test_text_input(event, user_id: str, message: str) -> bool:
     if sub is None or sub < 0 or sub >= len(all_questions):
         await send_text_message(
             event,
-            "請先點選下方選單的題目（Q1–Q5）再作答。\n"
-            "Please select a question (Q1–Q5) from the menu first.",
+            f"請先點選下方選單的題目（Q1–Q{len(all_questions)}）再作答。\n"
+            f"Please select a question (Q1–Q{len(all_questions)}) from the menu first.",
         )
         return True
 
@@ -1896,7 +1899,10 @@ async def handle_postback(event):
         card = await question_message(
             user_id, user_state.category, sub, show_feedback=should_show_feedback(user_state.category),
             sel_language=_record_sel_lang, research_followup=menu_followup,
-            allow_text_input=is_sel_test_text_input_enabled(user_state.category),
+            allow_text_input=(
+                is_sel_test_text_input_enabled(user_state.category)
+                or is_sel_unit_text_input_enabled(user_state.category)
+            ),
         )
         if menu_followup:
             question = question_manager.get_question(user_state.category, sub)

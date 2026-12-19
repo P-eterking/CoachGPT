@@ -1061,6 +1061,11 @@ async def question_message(user_id, category, sub, show_feedback: bool = True,
         _instruction_text = "請用中文打字或錄音回答這一題。如果需要補充細節，CoachGPT 會再問你一次。"
     elif research_followup:
         _instruction_text = "Type or record your answer. CoachGPT may ask one follow-up before giving feedback."
+    elif allow_text_input and _chi_mode:
+        _instruction_text = (
+            '試著用中文回答以下問題！\n'
+            '請直接打字，或點擊鍵盤旁的麥克風符號錄音作答。'
+        )
     elif allow_text_input:
         _instruction_text = (
             '請直接打字，或點擊鍵盤旁的麥克風符號錄音作答（中文、英文或中英混用皆可）。\n'

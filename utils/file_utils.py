@@ -590,6 +590,14 @@ def is_sel_test_text_input_enabled(category: str) -> bool:
     )
 
 
+def is_sel_unit_text_input_enabled(category: str) -> bool:
+    """允許 service4/5 的 SEL 單元（sel, sel1–sel6）在非追問模式下以文字或語音單次作答。"""
+    return (
+        category in ('sel', 'sel1', 'sel2', 'sel3', 'sel4', 'sel5', 'sel6')
+        and config.get('service_number') in (4, 5)
+    )
+
+
 def is_standard_newlines_fix_enabled() -> bool:
     """是否啟用 assessment_standard 換行符保留修正 (修正 chr(10) bug)。"""
     return config.get('fix_standard_newlines', True)
